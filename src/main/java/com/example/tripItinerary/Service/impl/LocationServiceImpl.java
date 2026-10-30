@@ -26,11 +26,14 @@ import com.example.tripItinerary.DTO.response.MostSearchedLocationResponse;
 import com.example.tripItinerary.DTO.response.OlaAutocompleteResponse;
 import com.example.tripItinerary.DTO.response.OlaPredictionResponse;
 import com.example.tripItinerary.DTO.response.OlaTermResponse;
+import com.example.tripItinerary.DTO.response.PopularDestinationLocation;
+import com.example.tripItinerary.DTO.response.PopularTripResponse;
 import com.example.tripItinerary.Entity.Location;
 import com.example.tripItinerary.Entity.LocationSearch;
 import com.example.tripItinerary.Entity.MissingLocation;
 import com.example.tripItinerary.Entity.MissingLocationRequester;
 import com.example.tripItinerary.Mapper.LocationMapper;
+import com.example.tripItinerary.Repo.ItineraryRepository;
 import com.example.tripItinerary.Repo.LocationRepository;
 import com.example.tripItinerary.Repo.LocationSearchRepository;
 import com.example.tripItinerary.Repo.MissingLocationRepository;
@@ -51,6 +54,7 @@ public class LocationServiceImpl implements LocationService {
 
         private final LocationRepository locationRepository;
         private final LocationMapper locationMapper;
+        private final ItineraryRepository itineraryRepo;
         private final LocationSearchRepository locationSearchRepository;
         private final MissingLocationRepository missingLocationRepository;
         private final MissingLocationRequesterRepository missingLocationRequesterRepository;
@@ -81,6 +85,12 @@ public class LocationServiceImpl implements LocationService {
                 location.setParent(parent);
 
                 location = locationRepository.save(location);
+                // fcmNotificationService.sendLocationAddedNotificationToTopic(
+                // "location_updates",
+                // location.getCityName(),
+                // username,
+                // "New Location Added 📍",
+                // location.getCityName() + " has been added to Travilo!");
 
                 return locationMapper.toResponse(location);
         }
@@ -411,11 +421,13 @@ public class LocationServiceImpl implements LocationService {
 
                 // Save search history only.
                 // Missing location is NOT created here.
-                locationSearchRepository.save(
-                                LocationSearch.builder()
-                                                .searchQuery(originalQuery)
-                                                .normalizedQuery(normalizedQuery)
-                                                .build());
+                if (originalQuery.length() >= 3) {
+                        locationSearchRepository.save(
+                                        LocationSearch.builder()
+                                                        .searchQuery(originalQuery)
+                                                        .normalizedQuery(normalizedQuery)
+                                                        .build());
+                }
 
                 List<Location> locations = locationRepository.searchLocations(
                                 normalizedQuery);
@@ -505,14 +517,15 @@ public class LocationServiceImpl implements LocationService {
                                 .findMostSearchedLocations();
 
                 List<MostSearchedLocationResponse> response = new ArrayList<>();
-
+                System.out.println("Resultsssssssss: " + results + ", Count: " + results.size());
                 int rank = 1;
 
                 for (Object[] result : results) {
 
-                        if (rank > 5) {
-                                break;
-                        }
+                        System.out.println("Result: " + result[0] + ", Count: " + result[1]);
+                        // if (rank > 5) {
+                        // break;
+                        // }
 
                         String searchQuery = (String) result[0];
 
@@ -523,12 +536,41 @@ public class LocationServiceImpl implements LocationService {
                                                         .searchQuery(searchQuery)
                                                         .searchCount(count)
                                                         .rank(rank)
+
                                                         .build());
 
                         rank++;
                 }
 
                 return response;
+        }
+
+        // ============================================================
+        // Popular Desitnation
+        // ============================================================
+
+        @Override
+        @Transactional(readOnly = true)
+        public Page<PopularDestinationLocation> getPopularDestinationLocations(
+                        Pageable pageable) {
+
+                return locationRepository.findPopularDestinations(pageable)
+                                .map(p -> PopularDestinationLocation.builder()
+                                                .locationId(p.getLocationId())
+                                                .cityName(p.getCityName())
+                                                .stateName(p.getStateName())
+                                                .locationType(p.getLocationType())
+                                                .count(p.getItineraryCount())
+                                                .rating(p.getRating())
+                                                .build());
+        }
+        // ============================================================
+        // Popular Trips
+        // ============================================================
+
+        @Override
+        public Page<PopularTripResponse> getPopularTrips(Pageable pageable) {
+                return itineraryRepo.findPopularTrips(pageable);
         }
 
         // ============================================================
@@ -887,9 +929,9 @@ public class LocationServiceImpl implements LocationService {
                         try {
 
                                 // fcmNotificationService
-                                //                 .sendLocationAddedNotification(
-                                //                                 requester.getFcmToken(),
-                                //                                 city.getCityName());
+                                // .sendLocationAddedNotification(
+                                // requester.getFcmToken(),
+                                // city.getCityName());
 
                                 requester.setNotified(true);
                                 requester.setNotifiedAt(now);

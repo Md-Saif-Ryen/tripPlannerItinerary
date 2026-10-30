@@ -6,9 +6,11 @@ import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.example.tripItinerary.DTO.request.TouristPlaceRequest;
 import com.example.tripItinerary.DTO.response.ApiResponse;
+import com.example.tripItinerary.DTO.response.TouristPlaceCsvImportResponse;
 import com.example.tripItinerary.DTO.response.TouristPlaceResponse;
 import com.example.tripItinerary.Service.TouristPlaceService;
 
@@ -196,6 +198,16 @@ public class TouristPlaceController {
                                                 "success", true,
                                                 "message", "Tourist places count fetched successfully.",
                                                 "data", count));
+        }
+
+        @PostMapping(value = "/import_csv", consumes = "multipart/form-data")
+        public ResponseEntity<ApiResponse<TouristPlaceCsvImportResponse>> importCsv(
+                        @RequestParam("file") MultipartFile file) {
+
+                return ResponseEntity.ok(
+                                ApiResponse.success(
+                                                "Tourist Place CSV imported successfully.",
+                                                touristPlaceService.importCsv(file)));
         }
 
         // ============================================================

@@ -29,6 +29,7 @@ public interface ItineraryService {
     ItineraryResponse updateStatus(Long id, ItineraryStatus status);
 
     List<ItineraryResponse> getItinerariesByStatus(ItineraryStatus status);
+    
 
     List<ItineraryResponse> getUpcomingItineraries();
 

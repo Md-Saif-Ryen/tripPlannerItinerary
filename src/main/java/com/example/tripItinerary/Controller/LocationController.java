@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
@@ -30,6 +31,8 @@ import com.example.tripItinerary.DTO.response.LocationResponse;
 import com.example.tripItinerary.DTO.response.MissingDataResponse;
 import com.example.tripItinerary.DTO.response.MostSearchedLocationResponse;
 import com.example.tripItinerary.DTO.response.OlaAutocompleteResponse;
+import com.example.tripItinerary.DTO.response.PopularDestinationLocation;
+import com.example.tripItinerary.DTO.response.PopularTripResponse;
 import com.example.tripItinerary.Entity.MissingLocation;
 import com.example.tripItinerary.Service.LocationService;
 
@@ -172,6 +175,32 @@ public class LocationController {
                 return ResponseEntity.ok(
                                 ApiResponse.success(
                                                 locationService.searchLocations(query)));
+        }
+
+        // ============================================================
+        // Popular Destinations
+        // ============================================================
+
+        @GetMapping("/popular-destinations")
+        public ResponseEntity<Page<PopularDestinationLocation>> getPopularDestinations(
+                        @PageableDefault(size = 20, page = 0) Pageable pageable) {
+
+                return ResponseEntity.ok(
+                                locationService.getPopularDestinationLocations(pageable));
+        }
+
+
+
+        // ============================================================
+        // Popular Trips
+        // ============================================================
+
+        @GetMapping("/popular-trips")
+        public ResponseEntity<Page<PopularTripResponse>> getPopularTrips(
+                        @PageableDefault(size = 20, page = 0) Pageable pageable) {
+
+                return ResponseEntity.ok(
+                                locationService.getPopularTrips(pageable));
         }
 
         // ============================================================
