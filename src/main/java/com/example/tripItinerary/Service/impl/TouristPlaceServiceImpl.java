@@ -80,6 +80,31 @@ public class TouristPlaceServiceImpl
                         CSV_LOCATION_ID,
                         CSV_PLACE_NAME);
 
+        /**
+         * CSV columns mirror the writable TouristPlaceRequest fields.
+         * id, averageRating and audit fields are application-managed.
+         */
+        private static final Set<String> ALLOWED_CSV_HEADERS = Set.of(
+                        CSV_LOCATION_ID,
+                        CSV_PLACE_NAME,
+                        "description",
+                        "price",
+                        "placeWeight",
+                        "latitude",
+                        "longitude",
+                        "popularityScore",
+                        "bestVisitMonths",
+                        "googlePlaceId",
+                        "address",
+                        "contactNumber",
+                        "websiteUrl",
+                        "estimatedVisitTimeMinutes",
+                        "category",
+                        "travelTypes",
+                        "openingTime",
+                        "closingTime",
+                        "active");
+
         // ============================================================
         // CREATE
         // ============================================================
@@ -348,6 +373,8 @@ public class TouristPlaceServiceImpl
 
                 List<String> errors = new ArrayList<>();
 
+                List<TouristPlaceCsvImportResponse.FailedRow> failedRows = new ArrayList<>();
+
                 try (
                                 BufferedReader reader = new BufferedReader(
                                                 new InputStreamReader(
@@ -398,10 +425,20 @@ public class TouristPlaceServiceImpl
 
                                         failed++;
 
+                                        String reason = "locationId is required.";
+
                                         errors.add(
                                                         "Row "
                                                                         + record.getRecordNumber()
-                                                                        + ": locationId is required.");
+                                                                        + ": "
+                                                                        + reason);
+
+                                        failedRows.add(
+                                                        buildFailedRow(
+                                                                        record,
+                                                                        locationIdValue,
+                                                                        placeName,
+                                                                        reason));
 
                                         continue;
                                 }
@@ -414,10 +451,20 @@ public class TouristPlaceServiceImpl
 
                                         failed++;
 
+                                        String reason = "placeName is required.";
+
                                         errors.add(
                                                         "Row "
                                                                         + record.getRecordNumber()
-                                                                        + ": placeName is required.");
+                                                                        + ": "
+                                                                        + reason);
+
+                                        failedRows.add(
+                                                        buildFailedRow(
+                                                                        record,
+                                                                        locationIdValue,
+                                                                        placeName,
+                                                                        reason));
 
                                         continue;
                                 }
@@ -437,21 +484,26 @@ public class TouristPlaceServiceImpl
 
                                         failed++;
 
+                                        String reason = "invalid locationId: "
+                                                        + locationIdValue;
+
                                         errors.add(
                                                         "Row "
                                                                         + record.getRecordNumber()
-                                                                        + ": invalid locationId: "
-                                                                        + locationIdValue);
+                                                                        + ": "
+                                                                        + reason);
+
+                                        failedRows.add(
+                                                        buildFailedRow(
+                                                                        record,
+                                                                        locationIdValue,
+                                                                        placeName,
+                                                                        reason));
                                 }
                         }
 
                         // ====================================================
                         // LOAD ALL LOCATIONS
-                        //
-                        // Current LocationRepository API may not have
-                        // findAllById custom method.
-                        //
-                        // JpaRepository already provides findAllById().
                         // ====================================================
 
                         Map<Long, Location> locationCache = new HashMap<>(
@@ -475,8 +527,6 @@ public class TouristPlaceServiceImpl
 
                         // ====================================================
                         // LOAD EXISTING TOURIST PLACES
-                        //
-                        // ONE DB QUERY FOR ALL LOCATIONS
                         // ====================================================
 
                         Map<String, TouristPlace> existingPlaces = new HashMap<>();
@@ -516,6 +566,8 @@ public class TouristPlaceServiceImpl
 
                         List<TouristPlace> updatedPlaces = new ArrayList<>();
 
+                        Set<String> processedDuplicateKeys = new HashSet<>();
+
                         // ====================================================
                         // PROCESS CSV
                         // ====================================================
@@ -524,16 +576,18 @@ public class TouristPlaceServiceImpl
 
                                 long rowNumber = record.getRecordNumber();
 
+                                String locationIdValue = getValue(
+                                                record,
+                                                CSV_LOCATION_ID);
+
+                                String placeName = getValue(
+                                                record,
+                                                CSV_PLACE_NAME);
+
                                 try {
 
                                         Long locationId = Long.parseLong(
-                                                        getValue(
-                                                                        record,
-                                                                        CSV_LOCATION_ID));
-
-                                        String placeName = getValue(
-                                                        record,
-                                                        CSV_PLACE_NAME);
+                                                        locationIdValue);
 
                                         Location location = locationCache.get(
                                                         locationId);
@@ -542,11 +596,21 @@ public class TouristPlaceServiceImpl
 
                                                 failed++;
 
+                                                String reason = "Location not found with id: "
+                                                                + locationId;
+
                                                 errors.add(
                                                                 "Row "
                                                                                 + rowNumber
-                                                                                + ": Location not found with id: "
-                                                                                + locationId);
+                                                                                + ": "
+                                                                                + reason);
+
+                                                failedRows.add(
+                                                                buildFailedRow(
+                                                                                record,
+                                                                                locationIdValue,
+                                                                                placeName,
+                                                                                reason));
 
                                                 continue;
                                         }
@@ -554,6 +618,14 @@ public class TouristPlaceServiceImpl
                                         String duplicateKey = buildDuplicateKey(
                                                         locationId,
                                                         placeName);
+
+                                        if (!processedDuplicateKeys.add(duplicateKey)) {
+                                                skipped++;
+                                                errors.add("Row " + rowNumber
+                                                                + ": duplicate place in CSV skipped: "
+                                                                + placeName);
+                                                continue;
+                                        }
 
                                         TouristPlace existing = existingPlaces.get(
                                                         duplicateKey);
@@ -571,12 +643,6 @@ public class TouristPlaceServiceImpl
                                                 newPlaces.add(
                                                                 touristPlace);
 
-                                                /*
-                                                 * Important:
-                                                 * Same CSV file ke andar duplicate row
-                                                 * aaye to second row new record nahi
-                                                 * banayegi.
-                                                 */
                                                 existingPlaces.put(
                                                                 duplicateKey,
                                                                 touristPlace);
@@ -602,11 +668,20 @@ public class TouristPlaceServiceImpl
 
                                         failed++;
 
+                                        String reason = safeMessage(ex);
+
                                         errors.add(
                                                         "Row "
                                                                         + rowNumber
                                                                         + ": "
-                                                                        + safeMessage(ex));
+                                                                        + reason);
+
+                                        failedRows.add(
+                                                        buildFailedRow(
+                                                                        record,
+                                                                        locationIdValue,
+                                                                        placeName,
+                                                                        reason));
                                 }
                         }
 
@@ -646,6 +721,7 @@ public class TouristPlaceServiceImpl
                                         .skipped(skipped)
                                         .failed(failed)
                                         .errors(errors)
+                                        .failedRows(failedRows)
                                         .build();
 
                 } catch (IllegalArgumentException ex) {
@@ -662,6 +738,58 @@ public class TouristPlaceServiceImpl
         }
 
         // ============================================================
+        // BUILD FAILED ROW
+        // ============================================================
+
+        private TouristPlaceCsvImportResponse.FailedRow buildFailedRow(
+                        CSVRecord record,
+                        String locationId,
+                        String placeName,
+                        String reason) {
+
+                return TouristPlaceCsvImportResponse.FailedRow
+                                .builder()
+                                .rowNumber(record.getRecordNumber())
+                                .locationId(locationId)
+                                .placeName(placeName)
+                                .rawData(buildRawRow(record))
+                                .reason(reason)
+                                .build();
+        }
+
+        // ============================================================
+        // BUILD RAW ROW (all columns as key=value string)
+        // ============================================================
+
+        private String buildRawRow(
+                        CSVRecord record) {
+
+                StringBuilder sb = new StringBuilder();
+
+                for (String header : record.getParser()
+                                .getHeaderMap()
+                                .keySet()) {
+
+                        if (!record.isMapped(header)) {
+                                continue;
+                        }
+
+                        String value = record.get(header);
+
+                        if (value == null) {
+                                value = "";
+                        }
+
+                        sb.append(header)
+                                        .append("=")
+                                        .append(value.trim())
+                                        .append(" | ");
+                }
+
+                return sb.toString();
+        }
+
+        // ============================================================
         // CSV HEADER VALIDATION
         // ============================================================
 
@@ -669,19 +797,22 @@ public class TouristPlaceServiceImpl
                         CSVParser csvParser) {
 
                 Set<String> headers = new HashSet<>(
-                                csvParser
-                                                .getHeaderMap()
-                                                .keySet());
+                                csvParser.getHeaderMap().keySet());
 
                 for (String requiredHeader : REQUIRED_CSV_HEADERS) {
-
-                        if (!headers.contains(
-                                        requiredHeader)) {
-
+                        if (!headers.contains(requiredHeader)) {
                                 throw new IllegalArgumentException(
-                                                "Missing required CSV header: "
-                                                                + requiredHeader);
+                                                "Missing required CSV header: " + requiredHeader);
                         }
+                }
+
+                Set<String> unsupportedHeaders = new HashSet<>(headers);
+                unsupportedHeaders.removeAll(ALLOWED_CSV_HEADERS);
+
+                if (!unsupportedHeaders.isEmpty()) {
+                        throw new IllegalArgumentException(
+                                        "Unsupported CSV header(s): " + unsupportedHeaders
+                                                        + ". Allowed headers: " + ALLOWED_CSV_HEADERS);
                 }
         }
 
@@ -716,11 +847,10 @@ public class TouristPlaceServiceImpl
                                                 BigDecimal.ZERO));
 
                 touristPlace.setPlaceWeight(
-                                parseInteger(
-                                                getValue(
-                                                                record,
-                                                                "placeWeight"),
-                                                1));
+                                parseScore(
+                                                getValue(record, "placeWeight"),
+                                                BigDecimal.ONE,
+                                                "placeWeight"));
 
                 touristPlace.setLatitude(
                                 parseBigDecimal(
@@ -737,11 +867,10 @@ public class TouristPlaceServiceImpl
                                                 null));
 
                 touristPlace.setPopularityScore(
-                                parseInteger(
-                                                getValue(
-                                                                record,
-                                                                "popularityScore"),
-                                                0));
+                                parseScore(
+                                                getValue(record, "popularityScore"),
+                                                BigDecimal.ZERO,
+                                                "popularityScore"));
 
                 touristPlace.setBestVisitMonths(
                                 getValue(
@@ -821,10 +950,6 @@ public class TouristPlaceServiceImpl
                 touristPlace.setLocation(
                                 location);
 
-                // --------------------------------------------------------
-                // PLACE NAME
-                // --------------------------------------------------------
-
                 String value = getValue(
                                 record,
                                 CSV_PLACE_NAME);
@@ -835,10 +960,6 @@ public class TouristPlaceServiceImpl
                                         value);
                 }
 
-                // --------------------------------------------------------
-                // DESCRIPTION
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "description");
@@ -848,10 +969,6 @@ public class TouristPlaceServiceImpl
                         touristPlace.setDescription(
                                         value);
                 }
-
-                // --------------------------------------------------------
-                // PRICE
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -865,10 +982,6 @@ public class TouristPlaceServiceImpl
                                                         touristPlace.getPrice()));
                 }
 
-                // --------------------------------------------------------
-                // PLACE WEIGHT
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "placeWeight");
@@ -876,14 +989,8 @@ public class TouristPlaceServiceImpl
                 if (!isBlank(value)) {
 
                         touristPlace.setPlaceWeight(
-                                        parseInteger(
-                                                        value,
-                                                        touristPlace.getPlaceWeight()));
+                                        parseScore(value, touristPlace.getPlaceWeight(), "placeWeight"));
                 }
-
-                // --------------------------------------------------------
-                // LATITUDE
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -897,10 +1004,6 @@ public class TouristPlaceServiceImpl
                                                         touristPlace.getLatitude()));
                 }
 
-                // --------------------------------------------------------
-                // LONGITUDE
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "longitude");
@@ -913,10 +1016,6 @@ public class TouristPlaceServiceImpl
                                                         touristPlace.getLongitude()));
                 }
 
-                // --------------------------------------------------------
-                // POPULARITY SCORE
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "popularityScore");
@@ -924,15 +1023,8 @@ public class TouristPlaceServiceImpl
                 if (!isBlank(value)) {
 
                         touristPlace.setPopularityScore(
-                                        parseInteger(
-                                                        value,
-                                                        touristPlace
-                                                                        .getPopularityScore()));
+                                        parseScore(value, touristPlace.getPopularityScore(), "popularityScore"));
                 }
-
-                // --------------------------------------------------------
-                // BEST VISIT MONTHS
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -944,10 +1036,6 @@ public class TouristPlaceServiceImpl
                                         value);
                 }
 
-                // --------------------------------------------------------
-                // GOOGLE PLACE ID
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "googlePlaceId");
@@ -957,10 +1045,6 @@ public class TouristPlaceServiceImpl
                         touristPlace.setGooglePlaceId(
                                         value);
                 }
-
-                // --------------------------------------------------------
-                // ADDRESS
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -972,10 +1056,6 @@ public class TouristPlaceServiceImpl
                                         value);
                 }
 
-                // --------------------------------------------------------
-                // CONTACT NUMBER
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "contactNumber");
@@ -986,10 +1066,6 @@ public class TouristPlaceServiceImpl
                                         value);
                 }
 
-                // --------------------------------------------------------
-                // WEBSITE
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "websiteUrl");
@@ -999,10 +1075,6 @@ public class TouristPlaceServiceImpl
                         touristPlace.setWebsiteUrl(
                                         value);
                 }
-
-                // --------------------------------------------------------
-                // ESTIMATED VISIT TIME
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -1018,10 +1090,6 @@ public class TouristPlaceServiceImpl
                                                                                         .getEstimatedVisitTimeMinutes()));
                 }
 
-                // --------------------------------------------------------
-                // CATEGORY
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "category");
@@ -1031,10 +1099,6 @@ public class TouristPlaceServiceImpl
                         touristPlace.setCategory(
                                         parseCategory(value));
                 }
-
-                // --------------------------------------------------------
-                // TRAVEL TYPES
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -1046,10 +1110,6 @@ public class TouristPlaceServiceImpl
                                         parseTravelTypes(value));
                 }
 
-                // --------------------------------------------------------
-                // OPENING TIME
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "openingTime");
@@ -1060,10 +1120,6 @@ public class TouristPlaceServiceImpl
                                         parseLocalTime(value));
                 }
 
-                // --------------------------------------------------------
-                // CLOSING TIME
-                // --------------------------------------------------------
-
                 value = getValue(
                                 record,
                                 "closingTime");
@@ -1073,10 +1129,6 @@ public class TouristPlaceServiceImpl
                         touristPlace.setClosingTime(
                                         parseLocalTime(value));
                 }
-
-                // --------------------------------------------------------
-                // ACTIVE
-                // --------------------------------------------------------
 
                 value = getValue(
                                 record,
@@ -1120,18 +1172,6 @@ public class TouristPlaceServiceImpl
                                 direction)
                                                 ? Sort.Direction.ASC
                                                 : Sort.Direction.DESC;
-
-                /*
-                 * Primary sort:
-                 * user requested field
-                 *
-                 * Secondary sort:
-                 * id ASC
-                 *
-                 * Isse pagination deterministic/stable
-                 * rahegi jab multiple records ka
-                 * placeWeight/popularity same ho.
-                 */
 
                 Sort sort = Sort.by(
                                 sortDirection,
@@ -1305,6 +1345,30 @@ public class TouristPlaceServiceImpl
         }
 
         // ============================================================
+        // SCORE (DECIMAL, 0 TO 100)
+        // ============================================================
+
+        private BigDecimal parseScore(
+                        String value,
+                        BigDecimal defaultValue,
+                        String fieldName) {
+
+                BigDecimal score = parseBigDecimal(value, defaultValue);
+
+                if (score == null) {
+                        return null;
+                }
+
+                if (score.compareTo(BigDecimal.ZERO) < 0
+                                || score.compareTo(new BigDecimal("100.00")) > 0) {
+                        throw new IllegalArgumentException(
+                                        fieldName + " must be between 0 and 100.");
+                }
+
+                return score.setScale(2, java.math.RoundingMode.HALF_UP);
+        }
+
+        // ============================================================
         // LOCAL TIME
         // ============================================================
 
@@ -1358,33 +1422,11 @@ public class TouristPlaceServiceImpl
                                         "n" ->
                                 false;
 
-                        default -> defaultValue;
+                        default -> throw new IllegalArgumentException(
+                                        "Invalid boolean value: " + value
+                                                        + ". Use true/false, yes/no, or 1/0.");
                 };
         }
-
-        // ============================================================
-        // LONG
-        // ============================================================
-
-        // private Long parseLong(
-        //                 String value) {
-
-        //         if (isBlank(value)) {
-        //                 return null;
-        //         }
-
-        //         try {
-
-        //                 return Long.parseLong(
-        //                                 value.trim());
-
-        //         } catch (NumberFormatException ex) {
-
-        //                 throw new IllegalArgumentException(
-        //                                 "Invalid long value: "
-        //                                                 + value);
-        //         }
-        // }
 
         // ============================================================
         // CATEGORY

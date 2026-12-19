@@ -11,7 +11,7 @@ import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import org.springframework.stereotype.Repository;
+// import org.springframework.stereotype.Repository;
 
 import com.example.tripItinerary.DTO.projection.UserSummaryProjection;
 import com.example.tripItinerary.DTO.response.PopularTripResponse;
@@ -19,7 +19,7 @@ import com.example.tripItinerary.Entity.Itinerary;
 import com.example.tripItinerary.Entity.User;
 import com.example.tripItinerary.enums.ItineraryStatus;
 
-@Repository
+// @Repository
 public interface ItineraryRepository extends JpaRepository<Itinerary, Long> {
 
     // =========================================================

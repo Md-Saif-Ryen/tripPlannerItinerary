@@ -12,4 +12,6 @@ public interface AmenityRepository extends JpaRepository<Amenity, Long> {
 
     boolean existsByNameIgnoreCase(String name);
 
+    boolean existsByNameIgnoreCaseAndIdNot(String name, Long id);
+
 }

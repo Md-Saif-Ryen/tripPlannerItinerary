@@ -48,8 +48,12 @@ public class TouristPlace {
     private BigDecimal price = BigDecimal.ZERO;
 
     @Builder.Default
-    @Column(name = "place_weight")
-    private Integer placeWeight = 1;
+    @Column(name = "place_weight", precision = 5, scale = 2)
+    private BigDecimal placeWeight = BigDecimal.ONE;
+
+    @Builder.Default
+    @Column(name = "popularity_score", precision = 5, scale = 2)
+    private BigDecimal popularityScore = BigDecimal.ZERO;
 
     @Builder.Default
     @Column(name = "average_rating", precision = 3, scale = 2)
@@ -61,9 +65,6 @@ public class TouristPlace {
     @Column(precision = 11, scale = 8)
     private BigDecimal longitude;
 
-    @Builder.Default
-    @Column(name = "popularity_score")
-    private Integer popularityScore = 0;
 
     @Column(name = "best_visit_months")
     private String bestVisitMonths;

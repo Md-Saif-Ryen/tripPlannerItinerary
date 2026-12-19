@@ -28,4 +28,22 @@ public class TouristPlaceCsvImportResponse {
 
     @Builder.Default
     private List<String> errors = new ArrayList<>();
-}
+    
+private List<FailedRow> failedRows;
+
+
+
+
+
+@Getter
+@Setter
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public static class FailedRow {
+    private long rowNumber;
+    private String locationId;
+    private String placeName;
+    private String rawData;   // poori row ka data
+    private String reason;    // kyu fail hua
+}}

@@ -151,7 +151,7 @@ public class LocationServiceImpl implements LocationService {
                         LocationRequest request,
                         Long currentId) {
 
-                Optional<Location> existing = locationRepository
+                List<Location> existing = locationRepository
                                 .findByCityNameIgnoreCaseAndStateNameIgnoreCase(
                                                 request.getCityName().trim(),
                                                 request.getStateName().trim());
@@ -160,16 +160,17 @@ public class LocationServiceImpl implements LocationService {
                         return;
                 }
 
-                if (currentId != null
-                                && existing.get().getId().equals(currentId)) {
-                        return;
-                }
+                boolean duplicateExists = existing.stream()
+                                .anyMatch(location -> currentId == null ||
+                                                !location.getId().equals(currentId));
 
-                throw new IllegalArgumentException(
-                                "Location already exists: "
-                                                + request.getCityName()
-                                                + ", "
-                                                + request.getStateName());
+                if (duplicateExists) {
+                        throw new IllegalArgumentException(
+                                        "Location already exists: "
+                                                        + request.getCityName()
+                                                        + ", "
+                                                        + request.getStateName());
+                }
         }
 
         // ============================================================
@@ -609,10 +610,9 @@ public class LocationServiceImpl implements LocationService {
                 // Find or create missing location
                 // ==========================================
 
-                MissingLocation missingLocation = missingLocationRepository
-                                .findByLocationNameIgnoreCase(
-                                                locationName)
-                                .orElse(null);
+               List<MissingLocation> found = missingLocationRepository
+        .findByLocationNameIgnoreCase(locationName);
+MissingLocation missingLocation = found.isEmpty() ? null : found.get(0);
 
                 LocalDateTime now = LocalDateTime.now();
 
@@ -821,17 +821,17 @@ public class LocationServiceImpl implements LocationService {
                 // Check whether city already exists
                 // ==========================================
 
-                Optional<Location> existingCity = locationRepository
+                List<Location> existingCity = locationRepository
                                 .findByCityNameIgnoreCaseAndStateNameIgnoreCase(
                                                 cityName,
                                                 stateName);
 
                 Location city;
 
-                if (existingCity.isPresent()) {
+                if (existingCity.isEmpty()) {
 
                         // Do NOT create duplicate location.
-                        city = existingCity.get();
+                        city = existingCity.get(0);
 
                 } else {
 

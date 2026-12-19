@@ -58,7 +58,9 @@ public class HotelRequest {
     private LocalTime checkInTime;
 
     private LocalTime checkOutTime;
-
+@DecimalMin(value = "0.0")
+@DecimalMax(value = "5.0")
+private BigDecimal averageRating;
     @Pattern(regexp = "^[0-9+\\-() ]{7,20}$", message = "Invalid contact number.")
     private String contactNumber;
 

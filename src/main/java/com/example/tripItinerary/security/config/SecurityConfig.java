@@ -156,6 +156,8 @@ public class SecurityConfig {
                                                                 "/api/v1/restaurant-reviews/**",
                                                                 "/api/v1/tourist-place-images/**",
                                                                 "/api/v1/tourist-place-reviews/**",
+                                                                "/api/v1/amenities/**",
+                                                                "/api/v1/tourist-places/**",
                                                                 "/api/notifications/**",
                                                                 "/actuator/**",
                                                                 "/api/v1/tourist-places/**")

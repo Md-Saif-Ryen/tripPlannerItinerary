@@ -145,4 +145,8 @@ public interface HotelRepository
                         FROM Hotel h
                         """)
         long countAllHotels();
+        
+        List<Hotel> findAllByLocationId(Long locationId);
+        
+        List<Hotel> findAllByLocation_Id(Long locationId);
 }

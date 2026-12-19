@@ -7,11 +7,11 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.stereotype.Repository;
+// import org.springframework.stereotype.Repository;
 
 import com.example.tripItinerary.Entity.TemporaryItinerary;
 
-@Repository
+// @Repository
 public interface TemporaryItineraryRepository
         extends JpaRepository<TemporaryItinerary, Long> {
 

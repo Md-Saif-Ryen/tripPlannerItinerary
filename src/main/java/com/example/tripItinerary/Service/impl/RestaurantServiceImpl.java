@@ -150,19 +150,8 @@ public class RestaurantServiceImpl implements RestaurantService {
                 restaurant.setWebsiteUrl(
                                 request.getWebsiteUrl());
 
-                /*
-                 * Weight should be calculated after
-                 * all restaurant fields are updated.
-                 */
                 restaurant.setRestaurantWeight(
                                 calculateRestaurantWeight(restaurant));
-
-                /*
-                 * No explicit save() required.
-                 *
-                 * Entity is managed by Hibernate.
-                 * Dirty checking will persist changes.
-                 */
 
                 return restaurantMapper.toResponse(
                                 restaurant);
@@ -303,6 +292,7 @@ public class RestaurantServiceImpl implements RestaurantService {
                                 .skipped(0)
                                 .failed(0)
                                 .errors(new ArrayList<>())
+                                .failedRows(new ArrayList<>())
                                 .build();
 
                 try (BufferedReader reader = new BufferedReader(
@@ -335,7 +325,13 @@ public class RestaurantServiceImpl implements RestaurantService {
 
                                 result.setTotalRows(result.getTotalRows() + 1);
 
+                                String locationIdValue = null;
+                                String restaurantNameValue = null;
+
                                 try {
+
+                                        locationIdValue = getValue(record, "locationId");
+                                        restaurantNameValue = getValue(record, "restaurantName");
 
                                         // 1. locationId comes from THIS CSV ROW.
                                         Long locationId = parseLocationId(record);
@@ -414,6 +410,13 @@ public class RestaurantServiceImpl implements RestaurantService {
                                         result.getErrors().add(
                                                         "Row " + record.getRecordNumber()
                                                                         + ": " + message);
+
+                                        result.getFailedRows().add(
+                                                        buildFailedRow(
+                                                                        record,
+                                                                        locationIdValue,
+                                                                        restaurantNameValue,
+                                                                        message));
                                 }
                         }
 
@@ -436,6 +439,58 @@ public class RestaurantServiceImpl implements RestaurantService {
                 }
 
                 return result;
+        }
+
+        // ============================================================
+        // BUILD FAILED ROW
+        // ============================================================
+
+        private RestaurantCsvImportResponse.FailedRow buildFailedRow(
+                        CSVRecord record,
+                        String locationId,
+                        String restaurantName,
+                        String reason) {
+
+                return RestaurantCsvImportResponse.FailedRow
+                                .builder()
+                                .rowNumber(record.getRecordNumber())
+                                .locationId(locationId)
+                                .restaurantName(restaurantName)
+                                .rawData(buildRawRow(record))
+                                .reason(reason)
+                                .build();
+        }
+
+        // ============================================================
+        // BUILD RAW ROW (all columns as key=value string)
+        // ============================================================
+
+        private String buildRawRow(
+                        CSVRecord record) {
+
+                StringBuilder sb = new StringBuilder();
+
+                for (String header : record.getParser()
+                                .getHeaderMap()
+                                .keySet()) {
+
+                        if (!record.isMapped(header)) {
+                                continue;
+                        }
+
+                        String value = record.get(header);
+
+                        if (value == null) {
+                                value = "";
+                        }
+
+                        sb.append(header)
+                                        .append("=")
+                                        .append(value.trim())
+                                        .append(" | ");
+                }
+
+                return sb.toString();
         }
 
         // ============================================================
@@ -628,10 +683,6 @@ public class RestaurantServiceImpl implements RestaurantService {
                                 .websiteUrl(website)
                                 .build();
 
-                /*
-                 * Restaurant weight is always calculated
-                 * by backend.
-                 */
                 restaurant.setRestaurantWeight(
                                 calculateRestaurantWeight(
                                                 restaurant));
@@ -852,18 +903,7 @@ public class RestaurantServiceImpl implements RestaurantService {
         private Integer calculateRestaurantWeight(
                         Restaurant restaurant) {
 
-                /*
-                 * Lower weight = better restaurant.
-                 *
-                 * Minimum = 1
-                 * Maximum = 100
-                 */
-
                 double weight = 100.0;
-
-                // ========================================================
-                // 1. AVERAGE RATING - MAX 40 POINT IMPROVEMENT
-                // ========================================================
 
                 BigDecimal rating = restaurant.getAverageRating();
 
@@ -884,10 +924,6 @@ public class RestaurantServiceImpl implements RestaurantService {
 
                         weight -= ratingScore;
                 }
-
-                // ========================================================
-                // 2. AVERAGE COST - MAX 20 POINT IMPROVEMENT
-                // ========================================================
 
                 BigDecimal cost = restaurant.getAverageCostPerPerson();
 
@@ -923,10 +959,6 @@ public class RestaurantServiceImpl implements RestaurantService {
                         }
                 }
 
-                // ========================================================
-                // 3. CUISINE TYPE - MAX 10 POINT IMPROVEMENT
-                // ========================================================
-
                 String cuisine = restaurant.getCuisineType();
 
                 if (hasText(cuisine)) {
@@ -948,10 +980,6 @@ public class RestaurantServiceImpl implements RestaurantService {
                                 weight -= 6;
                         }
                 }
-
-                // ========================================================
-                // 4. OPENING / CLOSING TIME - MAX 10
-                // ========================================================
 
                 LocalTime opening = restaurant.getOpeningTime();
 
@@ -994,19 +1022,11 @@ public class RestaurantServiceImpl implements RestaurantService {
                         }
                 }
 
-                // ========================================================
-                // 5. VEG AVAILABLE - MAX 5
-                // ========================================================
-
                 if (Boolean.TRUE.equals(
                                 restaurant.getVeg())) {
 
                         weight -= 5;
                 }
-
-                // ========================================================
-                // 6. CONTACT NUMBER - MAX 5
-                // ========================================================
 
                 if (hasText(
                                 restaurant.getContactNumber())) {
@@ -1014,19 +1034,11 @@ public class RestaurantServiceImpl implements RestaurantService {
                         weight -= 5;
                 }
 
-                // ========================================================
-                // 7. WEBSITE - MAX 10
-                // ========================================================
-
                 if (hasText(
                                 restaurant.getWebsiteUrl())) {
 
                         weight -= 10;
                 }
-
-                // ========================================================
-                // FINAL WEIGHT
-                // ========================================================
 
                 int finalWeight = (int) Math.round(weight);
 
@@ -1050,13 +1062,6 @@ public class RestaurantServiceImpl implements RestaurantService {
 
                 int closingMinutes = closing.getHour() * 60
                                 + closing.getMinute();
-
-                /*
-                 * Restaurant closes after midnight.
-                 *
-                 * Example:
-                 * 22:00 -> 02:00
-                 */
 
                 if (closingMinutes <= openingMinutes) {
                         closingMinutes += 24 * 60;
@@ -1264,64 +1269,3 @@ public class RestaurantServiceImpl implements RestaurantService {
                                                 locationId);
         }
 }
-
-/*
- * ============================================================
- * UNUSED / OLD CODE
- * KEPT FOR REFERENCE ONLY
- * ============================================================
- *
- * Old PRICE_PATTERN:
- *
- * private static final Pattern PRICE_PATTERN =
- * Pattern.compile(
- * "₹\\s*([\\d,]+)\\s*[–\\-]\\s*([\\d,]+)");
- *
- *
- * Old SINGLE_PRICE_PATTERN:
- *
- * private static final Pattern SINGLE_PRICE_PATTERN =
- * Pattern.compile(
- * "₹\\s*([\\d,]+)");
- *
- *
- * Old parseAverageCost():
- *
- * private BigDecimal parseAverageCost(String value) {
- * ...
- * }
- *
- *
- * Old parseHours():
- *
- * private TimeRange parseHours(String value) {
- * ...
- * }
- *
- *
- * Old parse12Hour():
- *
- * private LocalTime parse12Hour(
- * String hour,
- * String minute,
- * String period) {
- * ...
- * }
- *
- *
- * Old TimeRange class:
- *
- * private static class TimeRange {
- *
- * private final LocalTime opening;
- * private final LocalTime closing;
- *
- * private TimeRange(
- * LocalTime opening,
- * LocalTime closing) {
- *
- * this.opening = opening;
- * this.closing = closing;
- * }
- * }
- */

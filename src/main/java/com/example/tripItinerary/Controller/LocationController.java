@@ -229,6 +229,23 @@ public class LocationController {
                                                 locationService.getPendingLocations()));
         }
 
+
+      // ============================================================
+        // MISSING LOCATIONS Details
+        // ============================================================
+
+        // @GetMapping("/missingLocations/details/{id}")
+        // public ResponseEntity<ApiResponse<MissingLocation>> getMissingLocationDetails(
+        //                 @PathVariable Long id) {
+
+        //         MissingLocation missingLocation = locationService.getMissingLocationDetails(id);
+
+        //         return ResponseEntity.ok(
+        //                         ApiResponse.success(
+        //                                         "Missing location details fetched successfully.",
+        //                                         missingLocation));
+        // }
+
         // ============================================================
         // USER REQUESTS MISSING LOCATION
         // ============================================================

@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.lang.reflect.Method;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -709,8 +710,11 @@ public class ItineraryServiceImpl implements ItineraryService {
 
                 if (!freshPlaces.isEmpty()) {
 
-                        itineraryPlaceRepository.saveAll(
-                                        freshPlaces);
+                        // Save selected itinerary places first
+                        itineraryPlaceRepository.saveAll(freshPlaces);
+
+                        // Increase tourist place weight and popularity
+                        updateTouristPlacePopularity(freshPlaces);
                 }
 
                 log.info(
@@ -751,6 +755,62 @@ public class ItineraryServiceImpl implements ItineraryService {
 
                 return itineraryMapper.toResponse(
                                 finalItinerary);
+        }
+
+        private void updateTouristPlacePopularity(
+                        List<ItineraryPlace> itineraryPlaces) {
+
+                if (itineraryPlaces == null || itineraryPlaces.isEmpty()) {
+                        return;
+                }
+
+                // Only count unique tourist places in this itinerary
+                Set<Long> touristPlaceIds = itineraryPlaces.stream()
+                                .filter(Objects::nonNull)
+                                .filter(place -> place.getPlaceType() == PlaceType.TOURIST_PLACE)
+                                .map(ItineraryPlace::getReferenceId)
+                                .filter(Objects::nonNull) 
+                                .collect(Collectors.toSet());
+
+                for (Long touristPlaceId : touristPlaceIds) {
+
+                        // Count distinct itineraries, including the newly saved itinerary
+                        long usageCount = itineraryPlaceRepository
+                                        .countItineraryUsageByTouristPlaceId(touristPlaceId ,PlaceType.TOURIST_PLACE);
+
+                        BigDecimal increment = calculatePopularityIncrement(usageCount);
+
+                        if (increment.compareTo(BigDecimal.ZERO) <= 0) {
+                                continue;
+                        }
+
+                        TouristPlace touristPlace = touristPlaceRepository
+                                        .findById(touristPlaceId)
+                                        .orElse(null);
+
+                        if (touristPlace == null) {
+                                log.warn(
+                                                "Tourist place not found while updating popularity. id={}",
+                                                touristPlaceId);
+                                continue;
+                        }
+
+                        touristPlace.setPlaceWeight(
+                                        increaseScore(touristPlace.getPlaceWeight(), increment));
+
+                        touristPlace.setPopularityScore(
+                                        increaseScore(touristPlace.getPopularityScore(), increment));
+
+                        touristPlaceRepository.save(touristPlace);
+
+                        log.info(
+                                        "Tourist place popularity updated. id={}, usageCount={}, increment={}, weight={}, popularity={}",
+                                        touristPlaceId,
+                                        usageCount,
+                                        increment,
+                                        touristPlace.getPlaceWeight(),
+                                        touristPlace.getPopularityScore());
+                }
         }
 
         private Itinerary buildFreshItineraryForPersistence(
@@ -1749,7 +1809,7 @@ public class ItineraryServiceImpl implements ItineraryService {
                                         ? 1.0
                                         : 0.25;
                         double rating = normalize(getNumericProperty(hotel, "averageRating"), 5.0);
-                        double weight = inverseWeight(getNumericProperty(hotel, "hotelWeight"));
+                    double weight = normalize(getNumericProperty(hotel, "hotelWeight"), 100.0);
                         double distanceScore = distanceScore(distance, HOTEL_MAX_DISTANCE_KM);
 
                         double optionScore = switch (optionNumber) {
@@ -3772,5 +3832,43 @@ public class ItineraryServiceImpl implements ItineraryService {
                                                 + "Itinerary is generated once and progress is "
                                                 + "updated automatically by backend.");
         }
+
+        private BigDecimal calculatePopularityIncrement(long usageCount) {
+
+                if (usageCount <= 50) {
+                        return new BigDecimal("1.00");
+                }
+
+                if (usageCount <= 70) {
+                        return new BigDecimal("0.80");
+                }
+
+                if (usageCount <= 80) {
+                        return new BigDecimal("0.70");
+                }
+
+                if (usageCount <= 90) {
+                        return new BigDecimal("0.60");
+                }
+
+                if (usageCount <= 100) {
+                        return new BigDecimal("0.50");
+                }
+
+                return BigDecimal.ZERO;
+        }
+
+        private BigDecimal increaseScore(
+                        BigDecimal currentScore,
+                        BigDecimal increment) {
+
+                BigDecimal current = currentScore != null
+                                ? currentScore
+                                : BigDecimal.ZERO;
+
+                return current.add(increment)
+                                .min(new BigDecimal("100.00"));
+        }
+        
 
 }

@@ -30,7 +30,7 @@ public interface LocationRepository
             String stateName,
             String cityName);
 
-    Optional<Location> findByCityNameIgnoreCaseAndStateNameIgnoreCase(
+    List<Location> findByCityNameIgnoreCaseAndStateNameIgnoreCase(
             String cityName,
             String stateName);
 

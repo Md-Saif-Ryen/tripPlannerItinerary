@@ -3,6 +3,7 @@ package com.example.tripItinerary.Service.impl;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -27,9 +28,12 @@ import org.springframework.web.multipart.MultipartFile;
 import com.example.tripItinerary.DTO.request.HotelRequest;
 import com.example.tripItinerary.DTO.response.HotelCsvImportResponse;
 import com.example.tripItinerary.DTO.response.HotelResponse;
+import com.example.tripItinerary.Entity.Amenity;
 import com.example.tripItinerary.Entity.Hotel;
+import com.example.tripItinerary.Entity.HotelImage;
 import com.example.tripItinerary.Entity.Location;
 import com.example.tripItinerary.Mapper.HotelMapper;
+import com.example.tripItinerary.Repo.AmenityRepository;
 import com.example.tripItinerary.Repo.HotelRepository;
 import com.example.tripItinerary.Repo.LocationRepository;
 import com.example.tripItinerary.Service.HotelService;
@@ -47,7 +51,11 @@ public class HotelServiceImpl implements HotelService {
 
         private final HotelRepository hotelRepository;
         private final LocationRepository locationRepository;
+        private final AmenityRepository amenityRepository;
         private final HotelMapper hotelMapper;
+
+        private static final DateTimeFormatter CSV_TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm",
+                        Locale.ENGLISH);
 
         // ============================================================
         // CREATE
@@ -56,26 +64,30 @@ public class HotelServiceImpl implements HotelService {
         @Override
         public HotelResponse create(HotelRequest request) {
 
-                Location location = locationRepository.findById(
-                                request.getLocationId()).orElseThrow(
-                                                () -> new ResourceNotFoundException(
-                                                                "Location not found with id : "
-                                                                                + request.getLocationId()));
+                Location location = getLocation(request.getLocationId());
 
                 Hotel hotel = hotelMapper.toEntity(request);
+
                 hotel.setLocation(location);
 
-                /*
-                 * If your Hotel entity already calculates hotelWeight
-                 * somewhere else, keep that logic there.
-                 */
-                if (hotel.getHotelWeight() == null) {
-                        hotel.setHotelWeight(1);
+                if (hotel.getPricePerNight() == null) {
+                        hotel.setPricePerNight(BigDecimal.ZERO);
                 }
 
-                Hotel saved = hotelRepository.save(hotel);
+                if (hotel.getActive() == null) {
+                        hotel.setActive(true);
+                }
 
-                return hotelMapper.toResponse(saved);
+                // Backend-managed relationships
+                setAmenities(hotel, request.getAmenityIds());
+                setImages(hotel, request.getImages());
+
+                // Calculate weight on a 100-point scale
+                hotel.setHotelWeight(calculateHotelWeight(hotel));
+
+                Hotel savedHotel = hotelRepository.save(hotel);
+
+                return hotelMapper.toResponse(savedHotel);
         }
 
         // ============================================================
@@ -83,41 +95,37 @@ public class HotelServiceImpl implements HotelService {
         // ============================================================
 
         @Override
-        public List<HotelResponse> bulkCreate(
-                        List<HotelRequest> requests) {
+        public List<HotelResponse> bulkCreate(List<HotelRequest> requests) {
+
+                if (requests == null || requests.isEmpty()) {
+                        return List.of();
+                }
 
                 List<Hotel> hotels = new ArrayList<>();
-
-                /*
-                 * Cache locations so the same locationId is not fetched
-                 * repeatedly.
-                 */
                 Map<Long, Location> locationCache = new HashMap<>();
 
                 for (HotelRequest request : requests) {
 
-                        Location location = locationCache.get(
-                                        request.getLocationId());
-
-                        if (location == null) {
-
-                                location = locationRepository.findById(
-                                                request.getLocationId())
-                                                .orElseThrow(() -> new ResourceNotFoundException(
-                                                                "Location not found with id : "
-                                                                                + request.getLocationId()));
-
-                                locationCache.put(
-                                                request.getLocationId(),
-                                                location);
-                        }
+                        Location location = locationCache.computeIfAbsent(
+                                        request.getLocationId(),
+                                        this::getLocation);
 
                         Hotel hotel = hotelMapper.toEntity(request);
+
                         hotel.setLocation(location);
 
-                        if (hotel.getHotelWeight() == null) {
-                                hotel.setHotelWeight(1);
+                        if (hotel.getPricePerNight() == null) {
+                                hotel.setPricePerNight(BigDecimal.ZERO);
                         }
+
+                        if (hotel.getActive() == null) {
+                                hotel.setActive(true);
+                        }
+
+                        setAmenities(hotel, request.getAmenityIds());
+                        setImages(hotel, request.getImages());
+
+                        hotel.setHotelWeight(calculateHotelWeight(hotel));
 
                         hotels.add(hotel);
                 }
@@ -134,34 +142,28 @@ public class HotelServiceImpl implements HotelService {
         // ============================================================
 
         @Override
-        public HotelResponse update(
-                        Long id,
-                        HotelRequest request) {
+        public HotelResponse update(Long id, HotelRequest request) {
 
-                Hotel hotel = hotelRepository.findById(id)
+                Hotel hotel = hotelRepository.findDetailById(id)
                                 .orElseThrow(() -> new ResourceNotFoundException(
                                                 "Hotel not found with id : " + id));
 
-                Long currentLocationId = hotel.getLocation() != null
-                                ? hotel.getLocation().getId()
-                                : null;
+                if (request.getLocationId() != null &&
+                                (hotel.getLocation() == null ||
+                                                !request.getLocationId().equals(hotel.getLocation().getId()))) {
 
-                if (!request.getLocationId().equals(currentLocationId)) {
-
-                        Location location = locationRepository.findById(
-                                        request.getLocationId()).orElseThrow(
-                                                        () -> new ResourceNotFoundException(
-                                                                        "Location not found with id : "
-                                                                                        + request.getLocationId()));
-
-                        hotel.setLocation(location);
+                        hotel.setLocation(getLocation(request.getLocationId()));
                 }
 
                 hotel.setHotelName(request.getHotelName());
                 hotel.setDescription(request.getDescription());
                 hotel.setAddress(request.getAddress());
-                hotel.setPricePerNight(request.getPricePerNight());
-                hotel.setHotelWeight(request.getHotelWeight());
+
+                hotel.setPricePerNight(
+                                request.getPricePerNight() != null
+                                                ? request.getPricePerNight()
+                                                : BigDecimal.ZERO);
+
                 hotel.setLatitude(request.getLatitude());
                 hotel.setLongitude(request.getLongitude());
                 hotel.setStarRating(request.getStarRating());
@@ -170,16 +172,27 @@ public class HotelServiceImpl implements HotelService {
                 hotel.setCheckOutTime(request.getCheckOutTime());
                 hotel.setContactNumber(request.getContactNumber());
                 hotel.setWebsiteUrl(request.getWebsiteUrl());
-                hotel.setActive(request.getActive());
 
-                /*
-                 * Amenity/image synchronization depends on the existing
-                 * HotelMapper/entity relationship implementation.
-                 * Keep your existing mapper/relationship logic for those
-                 * collections if already implemented in the project.
-                 */
+                if (request.getActive() != null) {
+                        hotel.setActive(request.getActive());
+                }
 
-                return hotelMapper.toResponse(hotel);
+                // Null means keep existing relationships.
+                // Empty list means clear existing relationships.
+                if (request.getAmenityIds() != null) {
+                        setAmenities(hotel, request.getAmenityIds());
+                }
+
+                if (request.getImages() != null) {
+                        setImages(hotel, request.getImages());
+                }
+
+                // Average rating is maintained by the review system.
+                hotel.setHotelWeight(calculateHotelWeight(hotel));
+
+                Hotel updatedHotel = hotelRepository.save(hotel);
+
+                return hotelMapper.toResponse(updatedHotel);
         }
 
         // ============================================================
@@ -190,7 +203,7 @@ public class HotelServiceImpl implements HotelService {
         @Transactional(readOnly = true)
         public HotelResponse getById(Long id) {
 
-                Hotel hotel = hotelRepository.findById(id)
+                Hotel hotel = hotelRepository.findDetailById(id)
                                 .orElseThrow(() -> new ResourceNotFoundException(
                                                 "Hotel not found with id : " + id));
 
@@ -203,10 +216,9 @@ public class HotelServiceImpl implements HotelService {
 
         @Override
         @Transactional(readOnly = true)
-        public Page<HotelResponse> getAll(
-                        Pageable pageable) {
+        public Page<HotelResponse> getAll(Pageable pageable) {
 
-                return hotelRepository.findAll(pageable)
+                return hotelRepository.findAllOptimized(pageable)
                                 .map(hotelMapper::toResponse);
         }
 
@@ -220,10 +232,13 @@ public class HotelServiceImpl implements HotelService {
                         Long locationId,
                         Pageable pageable) {
 
+                if (!locationRepository.existsById(locationId)) {
+                        throw new ResourceNotFoundException(
+                                        "Location not found with id : " + locationId);
+                }
+
                 return hotelRepository
-                                .findByLocationOptimized(
-                                                locationId,
-                                                pageable)
+                                .findByLocationOptimized(locationId, pageable)
                                 .map(hotelMapper::toResponse);
         }
 
@@ -234,29 +249,123 @@ public class HotelServiceImpl implements HotelService {
         @Override
         public void delete(@NonNull Long id) {
 
-                if (!hotelRepository.existsById(id)) {
+                Hotel hotel = hotelRepository.findById(id)
+                                .orElseThrow(() -> new ResourceNotFoundException(
+                                                "Hotel not found with id : " + id));
 
-                        throw new ResourceNotFoundException(
-                                        "Hotel not found with id : " + id);
+                hotelRepository.delete(hotel);
+        }
+
+        // ============================================================
+        // COUNT
+        // ============================================================
+
+        @Override
+        @Transactional(readOnly = true)
+        public long countAll() {
+                return hotelRepository.countAllHotels();
+        }
+
+        @Override
+        @Transactional(readOnly = true)
+        public long countByLocation(Long locationId) {
+                return hotelRepository.countByLocationId(locationId);
+        }
+
+        // ============================================================
+        // LOCATION HELPER
+        // ============================================================
+
+        private Location getLocation(Long locationId) {
+
+                if (locationId == null) {
+                        throw new IllegalArgumentException("Location id is required.");
                 }
 
-                hotelRepository.deleteById(id);
+                return locationRepository.findById(locationId)
+                                .orElseThrow(() -> new ResourceNotFoundException(
+                                                "Location not found with id : " + locationId));
+        }
+
+        // ============================================================
+        // AMENITY MAPPING
+        // ============================================================
+
+        private void setAmenities(
+                        Hotel hotel,
+                        List<Long> amenityIds) {
+
+                hotel.getAmenities().clear();
+
+                if (amenityIds == null || amenityIds.isEmpty()) {
+                        return;
+                }
+
+                List<Long> uniqueIds = amenityIds.stream()
+                                .filter(id -> id != null)
+                                .distinct()
+                                .toList();
+
+                if (uniqueIds.isEmpty()) {
+                        return;
+                }
+
+                List<Amenity> amenities = amenityRepository.findAllById(uniqueIds);
+
+                if (amenities.size() != uniqueIds.size()) {
+
+                        Set<Long> foundIds = new HashSet<>();
+
+                        for (Amenity amenity : amenities) {
+                                foundIds.add(amenity.getId());
+                        }
+
+                        List<Long> missingIds = uniqueIds.stream()
+                                        .filter(id -> !foundIds.contains(id))
+                                        .toList();
+
+                        throw new ResourceNotFoundException(
+                                        "Amenity not found with ids : " + missingIds);
+                }
+
+                hotel.getAmenities().addAll(amenities);
+        }
+
+        // ============================================================
+        // HOTEL IMAGE MAPPING
+        // ============================================================
+
+        private void setImages(
+                        Hotel hotel,
+                        List<String> imageUrls) {
+
+                hotel.getImages().clear();
+
+                if (imageUrls == null || imageUrls.isEmpty()) {
+                        return;
+                }
+
+                for (String imageUrl : imageUrls) {
+
+                        if (imageUrl == null || imageUrl.isBlank()) {
+                                continue;
+                        }
+
+                        HotelImage image = new HotelImage();
+
+                        image.setHotel(hotel);
+                        image.setImageUrl(imageUrl.trim());
+
+                        hotel.getImages().add(image);
+                }
         }
 
         // ============================================================
         // CSV IMPORT
-        //
-        // locationId comes from EACH CSV ROW.
-        //
-        // CSV:
-        // locationId,hotelName,description,...
-        //
-        // There is NO locationId in the URL.
         // ============================================================
 
         @Override
-        public HotelCsvImportResponse importCsv(
-                        MultipartFile file) {
+        public HotelCsvImportResponse importCsv(MultipartFile file) {
 
                 validateCsvFile(file);
 
@@ -267,7 +376,15 @@ public class HotelServiceImpl implements HotelService {
                                 .skipped(0)
                                 .failed(0)
                                 .errors(new ArrayList<>())
+                                .failedRows(new ArrayList<>())
                                 .build();
+
+                Map<Long, Location> locationCache = new HashMap<>();
+
+                // Prevent duplicate names in the same CSV import.
+                Map<Long, Set<String>> importedNamesByLocation = new HashMap<>();
+
+                List<Hotel> hotelsToSave = new ArrayList<>();
 
                 try (
                                 BufferedReader reader = new BufferedReader(
@@ -275,839 +392,681 @@ public class HotelServiceImpl implements HotelService {
                                                                 file.getInputStream(),
                                                                 StandardCharsets.UTF_8));
 
-                                CSVParser parser = CSVFormat.DEFAULT
-                                                .builder()
+                                CSVParser parser = CSVFormat.DEFAULT.builder()
                                                 .setHeader()
                                                 .setSkipHeaderRecord(true)
-                                                .setIgnoreEmptyLines(true)
+                                                .setIgnoreHeaderCase(true)
                                                 .setTrim(true)
                                                 .build()
                                                 .parse(reader)) {
 
-                        validateRequiredCsvHeaders(parser);
-
-                        /*
-                         * locationId -> Location
-                         */
-                        Map<Long, Location> locationCache = new HashMap<>();
-
-                        /*
-                         * locationId -> normalized hotelName -> Hotel
-                         */
-                        Map<Long, Map<String, Hotel>> existingCache = new HashMap<>();
-
-                        List<Hotel> newHotels = new ArrayList<>();
-
-                        List<Hotel> updatedHotels = new ArrayList<>();
-
-                        /*
-                         * Prevent duplicate rows in the same CSV.
-                         *
-                         * locationId + hotelName
-                         */
-                        Set<String> csvHotelKeys = new HashSet<>();
-
-                        // --------------------------------------------------------
-                        // READ EVERY CSV ROW
-                        // --------------------------------------------------------
+                        int rowNumber = 1;
 
                         for (CSVRecord record : parser) {
 
-                                result.setTotalRows(
-                                                result.getTotalRows() + 1);
+                                rowNumber++;
+                                result.setTotalRows(result.getTotalRows() + 1);
 
                                 try {
 
-                                        // ------------------------------------------------
-                                        // 1. READ LOCATION ID
-                                        // ------------------------------------------------
+                                        HotelRequest request = parseCsvRecord(record);
 
-                                        Long locationId = parseLocationId(record);
+                                        if (request.getLocationId() == null ||
+                                                        !hasText(request.getHotelName())) {
 
-                                        // ------------------------------------------------
-                                        // 2. GET LOCATION FROM CACHE / DATABASE
-                                        // ------------------------------------------------
+                                                addError(
+                                                                result,
+                                                                rowNumber,
+                                                                "locationId and hotelName are required.",
+                                                                record);
 
-                                        Location location = locationCache.get(locationId);
+                                                result.setSkipped(result.getSkipped() + 1);
+                                                continue;
+                                        }
+
+                                        // Fetch and cache location.
+                                        Location location = locationCache.get(
+                                                        request.getLocationId());
 
                                         if (location == null) {
 
                                                 location = locationRepository.findById(
-                                                                locationId)
-                                                                .orElseThrow(() -> new ResourceNotFoundException(
-                                                                                "Location not found with id : "
-                                                                                                + locationId));
+                                                                request.getLocationId()).orElse(null);
+
+                                                if (location == null) {
+
+                                                        addError(
+                                                                        result,
+                                                                        rowNumber,
+                                                                        "Location not found with id : " +
+                                                                                        request.getLocationId(),
+                                                                        record);
+
+                                                        result.setFailed(result.getFailed() + 1);
+                                                        continue;
+                                                }
 
                                                 locationCache.put(
-                                                                locationId,
+                                                                request.getLocationId(),
                                                                 location);
                                         }
 
-                                        // ------------------------------------------------
-                                        // 3. LOAD EXISTING HOTELS FOR THIS LOCATION
-                                        // ONLY ON FIRST USE
-                                        // ------------------------------------------------
-
-                                        Map<String, Hotel> existingMap = existingCache.get(locationId);
-
-                                        if (existingMap == null) {
-
-                                                existingMap = loadExistingHotels(
-                                                                locationId);
-
-                                                existingCache.put(
-                                                                locationId,
-                                                                existingMap);
-                                        }
-
-                                        // ------------------------------------------------
-                                        // 4. PARSE HOTEL
-                                        // ------------------------------------------------
-
-                                        Hotel imported = parseHotel(
-                                                        record,
-                                                        location);
-
-                                        if (imported == null) {
-
-                                                result.setSkipped(
-                                                                result.getSkipped() + 1);
-
-                                                continue;
-                                        }
+                                        // Check duplicates in the database.
+                                        // Uses the repository method added below.
+                                        List<Hotel> existingHotels = hotelRepository.findAllByLocation_Id(
+                                                        request.getLocationId());
 
                                         String normalizedName = normalizeName(
-                                                        imported.getHotelName());
+                                                        request.getHotelName());
 
-                                        String uniqueKey = buildHotelKey(
-                                                        locationId,
-                                                        normalizedName);
+                                        boolean alreadyExists = existingHotels.stream()
+                                                        .anyMatch(existing -> normalizeName(existing.getHotelName())
+                                                                        .equals(normalizedName));
 
-                                        // ------------------------------------------------
-                                        // 5. DUPLICATE INSIDE SAME CSV
-                                        // ------------------------------------------------
+                                        // Check duplicates in the current CSV.
+                                        Set<String> importedNames = importedNamesByLocation.computeIfAbsent(
+                                                        request.getLocationId(),
+                                                        ignored -> new HashSet<>());
 
-                                        if (!csvHotelKeys.add(uniqueKey)) {
+                                        if (alreadyExists ||
+                                                        importedNames.contains(normalizedName)) {
 
-                                                result.setSkipped(
-                                                                result.getSkipped() + 1);
+                                                addError(
+                                                                result,
+                                                                rowNumber,
+                                                                "Duplicate hotel name at location : " +
+                                                                                request.getHotelName(),
+                                                                record);
 
-                                                result.getErrors().add(
-                                                                "Row "
-                                                                                + record.getRecordNumber()
-                                                                                + ": Duplicate hotel '"
-                                                                                + imported.getHotelName()
-                                                                                + "' for locationId "
-                                                                                + locationId
-                                                                                + " skipped.");
-
+                                                result.setSkipped(result.getSkipped() + 1);
                                                 continue;
                                         }
 
-                                        // ------------------------------------------------
-                                        // 6. UPDATE OR INSERT
-                                        // ------------------------------------------------
+                                        Hotel hotel = hotelMapper.toEntity(request);
 
-                                        Hotel existing = existingMap.get(
-                                                        normalizedName);
+                                        hotel.setLocation(location);
 
-                                        if (existing != null) {
-
-                                                updateFromCsv(
-                                                                existing,
-                                                                imported);
-
-                                                updatedHotels.add(
-                                                                existing);
-
-                                                result.setUpdated(
-                                                                result.getUpdated() + 1);
-
-                                        } else {
-
-                                                newHotels.add(imported);
-
-                                                /*
-                                                 * Add to cache immediately so if another
-                                                 * duplicate row appears later, it will not
-                                                 * become another INSERT.
-                                                 */
-                                                existingMap.put(
-                                                                normalizedName,
-                                                                imported);
-
-                                                result.setInserted(
-                                                                result.getInserted() + 1);
+                                        if (hotel.getPricePerNight() == null) {
+                                                hotel.setPricePerNight(BigDecimal.ZERO);
                                         }
 
-                                } catch (Exception e) {
-
-                                        result.setFailed(
-                                                        result.getFailed() + 1);
-
-                                        String message = e.getMessage();
-
-                                        if (message == null ||
-                                                        message.isBlank()) {
-
-                                                message = e.getClass()
-                                                                .getSimpleName();
+                                        if (hotel.getActive() == null) {
+                                                hotel.setActive(true);
                                         }
 
-                                        result.getErrors().add(
-                                                        "Row "
-                                                                        + record.getRecordNumber()
-                                                                        + ": "
-                                                                        + message);
+                                        setAmenities(hotel, request.getAmenityIds());
+                                        setImages(hotel, request.getImages());
+
+                                        hotel.setHotelWeight(calculateHotelWeight(hotel));
+
+                                        hotelsToSave.add(hotel);
+
+                                        importedNames.add(normalizedName);
+
+                                } catch (Exception exception) {
+
+                                        log.error(
+                                                        "Failed to process CSV row {}",
+                                                        rowNumber,
+                                                        exception);
+
+                                        addError(
+                                                        result,
+                                                        rowNumber,
+                                                        exception.getMessage() != null
+                                                                        ? exception.getMessage()
+                                                                        : "Unexpected row processing error.",
+                                                        record);
+
+                                        result.setFailed(result.getFailed() + 1);
                                 }
                         }
 
-                        // --------------------------------------------------------
-                        // BULK INSERT
-                        // --------------------------------------------------------
+                        // Save all valid rows.
+                        if (!hotelsToSave.isEmpty()) {
 
-                        if (!newHotels.isEmpty()) {
+                                hotelRepository.saveAll(hotelsToSave);
 
-                                hotelRepository.saveAll(
-                                                newHotels);
+                                result.setInserted(hotelsToSave.size());
+
+                                log.info(
+                                                "CSV import saved {} hotels.",
+                                                hotelsToSave.size());
                         }
 
-                        // --------------------------------------------------------
-                        // BULK UPDATE
-                        // --------------------------------------------------------
+                } catch (Exception exception) {
 
-                        if (!updatedHotels.isEmpty()) {
+                        log.error("CSV import failed.", exception);
 
-                                hotelRepository.saveAll(
-                                                updatedHotels);
-                        }
-
-                } catch (IllegalArgumentException e) {
-
-                        throw e;
-
-                } catch (Exception e) {
-
-                        throw new IllegalArgumentException(
-                                        "Unable to process hotel CSV: "
-                                                        + e.getMessage(),
-                                        e);
+                        result.getErrors().add(
+                                        "CSV import failed : " + exception.getMessage());
                 }
+
+                log.info(
+                                "CSV import finished. totalRows={}, inserted={}, skipped={}, failed={}",
+                                result.getTotalRows(),
+                                result.getInserted(),
+                                result.getSkipped(),
+                                result.getFailed());
 
                 return result;
-        }
-
-        // ============================================================
-        // LOAD EXISTING HOTELS
-        // ============================================================
-
-        private Map<String, Hotel> loadExistingHotels(
-                        Long locationId) {
-
-                Map<String, Hotel> existingMap = new HashMap<>();
-
-                Page<Hotel> page = hotelRepository.findByLocationOptimized(
-                                locationId,
-                                Pageable.unpaged());
-
-                for (Hotel hotel : page.getContent()) {
-
-                        String normalizedName = normalizeName(
-                                        hotel.getHotelName());
-
-                        if (!normalizedName.isBlank()) {
-
-                                existingMap.put(
-                                                normalizedName,
-                                                hotel);
-                        }
-                }
-
-                return existingMap;
-        }
-
-        // ============================================================
-        // PARSE HOTEL
-        // ============================================================
-
-        private Hotel parseHotel(
-                        CSVRecord record,
-                        Location location) {
-
-                if (location == null) {
-
-                        throw new IllegalArgumentException(
-                                        "Location is required for CSV row.");
-                }
-
-                String hotelName = getValue(
-                                record,
-                                "hotelName");
-
-                if (!hasText(hotelName)) {
-                        return null;
-                }
-
-                BigDecimal pricePerNight = parseBigDecimal(
-                                getValue(
-                                                record,
-                                                "pricePerNight"));
-
-                Integer hotelWeight = parseInteger(
-                                getValue(
-                                                record,
-                                                "hotelWeight"));
-
-                BigDecimal latitude = parseBigDecimal(
-                                getValue(
-                                                record,
-                                                "latitude"));
-
-                BigDecimal longitude = parseBigDecimal(
-                                getValue(
-                                                record,
-                                                "longitude"));
-
-                Integer starRating = parseInteger(
-                                getValue(
-                                                record,
-                                                "starRating"));
-
-                Integer totalRooms = parseInteger(
-                                getValue(
-                                                record,
-                                                "totalRooms"));
-
-                LocalTime checkInTime = parseLocalTime(
-                                getValue(
-                                                record,
-                                                "checkInTime"));
-
-                LocalTime checkOutTime = parseLocalTime(
-                                getValue(
-                                                record,
-                                                "checkOutTime"));
-
-                Boolean active = parseBoolean(
-                                getValue(
-                                                record,
-                                                "active"));
-
-                String contactNumber = cleanPhone(
-                                getValue(
-                                                record,
-                                                "contactNumber"));
-
-                String websiteUrl = cleanWebsite(
-                                getValue(
-                                                record,
-                                                "websiteUrl"));
-
-                /*
-                 * Defaults match HotelRequest:
-                 *
-                 * pricePerNight -> 0
-                 * hotelWeight -> 1
-                 * active -> true
-                 */
-                if (pricePerNight == null) {
-                        pricePerNight = BigDecimal.ZERO;
-                }
-
-                if (hotelWeight == null) {
-                        hotelWeight = 1;
-                }
-
-                if (active == null) {
-                        active = true;
-                }
-
-                Hotel hotel = Hotel.builder()
-                                .location(location)
-                                .hotelName(
-                                                cleanText(hotelName))
-                                .description(
-                                                cleanText(
-                                                                getValue(
-                                                                                record,
-                                                                                "description")))
-                                .address(
-                                                cleanText(
-                                                                getValue(
-                                                                                record,
-                                                                                "address")))
-                                .pricePerNight(
-                                                pricePerNight)
-                                .hotelWeight(
-                                                hotelWeight)
-                                .latitude(latitude)
-                                .longitude(longitude)
-                                .starRating(starRating)
-                                .totalRooms(totalRooms)
-                                .checkInTime(checkInTime)
-                                .checkOutTime(checkOutTime)
-                                .contactNumber(contactNumber)
-                                .websiteUrl(websiteUrl)
-                                .active(active)
-                                .build();
-
-                return hotel;
-        }
-
-        // ============================================================
-        // UPDATE FROM CSV
-        // ============================================================
-
-        private void updateFromCsv(
-                        Hotel current,
-                        Hotel imported) {
-
-                if (hasText(
-                                imported.getHotelName())) {
-
-                        current.setHotelName(
-                                        imported.getHotelName());
-                }
-
-                if (hasText(
-                                imported.getDescription())) {
-
-                        current.setDescription(
-                                        imported.getDescription());
-                }
-
-                if (hasText(
-                                imported.getAddress())) {
-
-                        current.setAddress(
-                                        imported.getAddress());
-                }
-
-                if (imported.getPricePerNight() != null) {
-
-                        current.setPricePerNight(
-                                        imported.getPricePerNight());
-                }
-
-                if (imported.getHotelWeight() != null) {
-
-                        current.setHotelWeight(
-                                        imported.getHotelWeight());
-                }
-
-                if (imported.getLatitude() != null) {
-
-                        current.setLatitude(
-                                        imported.getLatitude());
-                }
-
-                if (imported.getLongitude() != null) {
-
-                        current.setLongitude(
-                                        imported.getLongitude());
-                }
-
-                if (imported.getStarRating() != null) {
-
-                        current.setStarRating(
-                                        imported.getStarRating());
-                }
-
-                if (imported.getTotalRooms() != null) {
-
-                        current.setTotalRooms(
-                                        imported.getTotalRooms());
-                }
-
-                if (imported.getCheckInTime() != null) {
-
-                        current.setCheckInTime(
-                                        imported.getCheckInTime());
-                }
-
-                if (imported.getCheckOutTime() != null) {
-
-                        current.setCheckOutTime(
-                                        imported.getCheckOutTime());
-                }
-
-                if (hasText(
-                                imported.getContactNumber())) {
-
-                        current.setContactNumber(
-                                        imported.getContactNumber());
-                }
-
-                if (hasText(
-                                imported.getWebsiteUrl())) {
-
-                        current.setWebsiteUrl(
-                                        imported.getWebsiteUrl());
-                }
-
-                if (imported.getActive() != null) {
-
-                        current.setActive(
-                                        imported.getActive());
-                }
-        }
-
-        // ============================================================
-        // LOCATION ID
-        // ============================================================
-
-        private Long parseLocationId(
-                        CSVRecord record) {
-
-                String value = getValue(
-                                record,
-                                "locationId");
-
-                if (!hasText(value)) {
-
-                        throw new IllegalArgumentException(
-                                        "locationId is required.");
-                }
-
-                try {
-
-                        Long locationId = Long.parseLong(
-                                        value.trim());
-
-                        if (locationId <= 0) {
-
-                                throw new IllegalArgumentException(
-                                                "locationId must be greater than 0.");
-                        }
-
-                        return locationId;
-
-                } catch (NumberFormatException e) {
-
-                        throw new IllegalArgumentException(
-                                        "Invalid locationId: "
-                                                        + value);
-                }
-        }
-
-        // ============================================================
-        // CSV HEADERS
-        // ============================================================
-
-        private void validateRequiredCsvHeaders(
-                        CSVParser parser) {
-
-                Set<String> headers = parser.getHeaderMap().keySet();
-
-                if (!headers.contains("locationId")) {
-
-                        throw new IllegalArgumentException(
-                                        "CSV header 'locationId' is required.");
-                }
-
-                if (!headers.contains("hotelName")) {
-
-                        throw new IllegalArgumentException(
-                                        "CSV header 'hotelName' is required.");
-                }
-        }
-
-        // ============================================================
-        // CSV VALUE
-        // ============================================================
-
-        private String getValue(
-                        CSVRecord record,
-                        String column) {
-
-                try {
-
-                        if (!record.isMapped(column)) {
-                                return null;
-                        }
-
-                        return cleanText(
-                                        record.get(column));
-
-                } catch (Exception e) {
-
-                        return null;
-                }
-        }
-
-        // ============================================================
-        // BUILD UNIQUE KEY
-        // ============================================================
-
-        private String buildHotelKey(
-                        Long locationId,
-                        String normalizedName) {
-
-                return locationId
-                                + ":"
-                                + normalizedName;
-        }
-
-        // ============================================================
-        // BIG DECIMAL
-        // ============================================================
-
-        private BigDecimal parseBigDecimal(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                try {
-
-                        return new BigDecimal(
-                                        value.trim());
-
-                } catch (NumberFormatException e) {
-
-                        return null;
-                }
-        }
-
-        // ============================================================
-        // INTEGER
-        // ============================================================
-
-        private Integer parseInteger(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                try {
-
-                        return Integer.parseInt(
-                                        value.trim());
-
-                } catch (NumberFormatException e) {
-
-                        return null;
-                }
-        }
-
-        // ============================================================
-        // BOOLEAN
-        // ============================================================
-
-        private Boolean parseBoolean(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                String normalized = value.trim()
-                                .toLowerCase(
-                                                Locale.ENGLISH);
-
-                if ("true".equals(normalized) ||
-                                "1".equals(normalized) ||
-                                "yes".equals(normalized)) {
-
-                        return true;
-                }
-
-                if ("false".equals(normalized) ||
-                                "0".equals(normalized) ||
-                                "no".equals(normalized)) {
-
-                        return false;
-                }
-
-                return null;
-        }
-
-        // ============================================================
-        // TIME
-        // ============================================================
-
-        private LocalTime parseLocalTime(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                String cleaned = value.trim();
-
-                List<DateTimeFormatter> formatters = List.of(
-                                DateTimeFormatter.ofPattern(
-                                                "HH:mm"),
-                                DateTimeFormatter.ofPattern(
-                                                "H:mm"),
-                                DateTimeFormatter.ofPattern(
-                                                "hh:mm a",
-                                                Locale.ENGLISH),
-                                DateTimeFormatter.ofPattern(
-                                                "h:mm a",
-                                                Locale.ENGLISH));
-
-                for (DateTimeFormatter formatter : formatters) {
-
-                        try {
-
-                                return LocalTime.parse(
-                                                cleaned,
-                                                formatter);
-
-                        } catch (DateTimeParseException ignored) {
-                                // Try next format.
-                        }
-                }
-
-                return null;
-        }
-
-        // ============================================================
-        // PHONE
-        // ============================================================
-
-        private String cleanPhone(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                String phone = value.replaceAll(
-                                "[^0-9+()\\- ]",
-                                "").trim();
-
-                return phone.isBlank()
-                                ? null
-                                : phone;
-        }
-
-        // ============================================================
-        // WEBSITE
-        // ============================================================
-
-        private String cleanWebsite(
-                        String value) {
-
-                if (!hasText(value)) {
-                        return null;
-                }
-
-                String website = value.trim();
-
-                if (!website.startsWith("http://") &&
-                                !website.startsWith("https://")) {
-
-                        return null;
-                }
-
-                return website;
-        }
-
-        // ============================================================
-        // TEXT
-        // ============================================================
-
-        private String cleanText(
-                        String value) {
-
-                if (value == null) {
-                        return null;
-                }
-
-                String cleaned = value.replace(
-                                "\uFEFF",
-                                "")
-                                .replaceAll(
-                                                "\\s+",
-                                                " ")
-                                .trim();
-
-                if (cleaned.isBlank() ||
-                                cleaned.equalsIgnoreCase("null") ||
-                                cleaned.equalsIgnoreCase("n/a") ||
-                                cleaned.equals("-")) {
-
-                        return null;
-                }
-
-                return cleaned;
-        }
-
-        // ============================================================
-        // NORMALIZE NAME
-        // ============================================================
-
-        private String normalizeName(
-                        String name) {
-
-                if (name == null) {
-                        return "";
-                }
-
-                return name
-                                .toLowerCase(Locale.ENGLISH)
-                                .replaceAll(
-                                                "[^a-z0-9]",
-                                                "");
-        }
-
-        // ============================================================
-        // HAS TEXT
-        // ============================================================
-
-        private boolean hasText(
-                        String value) {
-
-                return value != null &&
-                                !value.trim().isEmpty();
         }
 
         // ============================================================
         // CSV VALIDATION
         // ============================================================
 
-        private void validateCsvFile(
-                        MultipartFile file) {
+        private void validateCsvFile(MultipartFile file) {
 
-                if (file == null ||
-                                file.isEmpty()) {
-
-                        throw new IllegalArgumentException(
-                                        "CSV file is required.");
+                if (file == null || file.isEmpty()) {
+                        throw new IllegalArgumentException("CSV file is empty.");
                 }
 
-                String filename = file.getOriginalFilename();
+                String fileName = file.getOriginalFilename();
 
-                if (filename == null ||
-                                !filename.toLowerCase(
-                                                Locale.ENGLISH).endsWith(".csv")) {
+                if (fileName == null ||
+                                !fileName.toLowerCase(Locale.ENGLISH).endsWith(".csv")) {
 
                         throw new IllegalArgumentException(
-                                        "Only CSV files are allowed.");
+                                        "Only .csv files are allowed.");
                 }
         }
 
         // ============================================================
-        // COUNT
+        // CSV ERROR HANDLER
         // ============================================================
 
-        @Override
-        @Transactional(readOnly = true)
-        public long countAll() {
+        private void addError(
+                        HotelCsvImportResponse result,
+                        long rowNumber,
+                        String message,
+                        CSVRecord record) {
 
-                return hotelRepository.count();
+                result.getErrors().add(
+                                "Row " + rowNumber + " : " + message);
+
+                result.getFailedRows().add(
+                                HotelCsvImportResponse.FailedRow.builder()
+                                                .rowNumber(rowNumber)
+                                                .locationId(getValue(
+                                                                record,
+                                                                "locationId",
+                                                                "location_id"))
+                                                .hotelName(getValue(
+                                                                record,
+                                                                "hotelName",
+                                                                "hotel_name",
+                                                                "name"))
+                                                .rawData(record != null
+                                                                ? record.toString()
+                                                                : null)
+                                                .reason(message)
+                                                .build());
         }
 
-        @Override
-        @Transactional(readOnly = true)
-        public long countByLocation(
-                        Long locationId) {
+        // ============================================================
+        // CSV RECORD PARSER
+        // ============================================================
 
-                return hotelRepository.countByLocationId(
-                                locationId);
+        private HotelRequest parseCsvRecord(CSVRecord record) {
+
+                HotelRequest request = new HotelRequest();
+
+                request.setLocationId(
+                                parseLong(getValue(
+                                                record,
+                                                "locationId",
+                                                "location_id")));
+
+                request.setHotelName(
+                                getValue(
+                                                record,
+                                                "hotelName",
+                                                "hotel_name",
+                                                "name"));
+
+                request.setDescription(getValue(record, "description"));
+                request.setAddress(getValue(record, "address"));
+
+                request.setPricePerNight(
+                                parseBigDecimal(getValue(
+                                                record,
+                                                "pricePerNight",
+                                                "price_per_night",
+                                                "price")));
+
+                request.setLatitude(
+                                parseBigDecimal(getValue(
+                                                record,
+                                                "latitude",
+                                                "lat")));
+
+                request.setLongitude(
+                                parseBigDecimal(getValue(
+                                                record,
+                                                "longitude",
+                                                "lng",
+                                                "lon")));
+
+                request.setStarRating(
+                                parseInteger(getValue(
+                                                record,
+                                                "starRating",
+                                                "star_rating",
+                                                "rating")));
+
+                request.setTotalRooms(
+                                parseInteger(getValue(
+                                                record,
+                                                "totalRooms",
+                                                "total_rooms",
+                                                "rooms")));
+
+                request.setCheckInTime(
+                                parseTime(getValue(
+                                                record,
+                                                "checkInTime",
+                                                "check_in_time")));
+
+                request.setCheckOutTime(
+                                parseTime(getValue(
+                                                record,
+                                                "checkOutTime",
+                                                "check_out_time")));
+
+                request.setContactNumber(
+                                getValue(
+                                                record,
+                                                "contactNumber",
+                                                "contact_number",
+                                                "phone"));
+
+                request.setWebsiteUrl(
+                                getValue(
+                                                record,
+                                                "websiteUrl",
+                                                "website_url",
+                                                "website"));
+
+                request.setActive(
+                                parseBoolean(getValue(
+                                                record,
+                                                "active",
+                                                "isActive",
+                                                "is_active")));
+
+                request.setAmenityIds(
+                                parseLongList(getValue(
+                                                record,
+                                                "amenityIds",
+                                                "amenity_ids")));
+
+                request.setImages(
+                                parseStringList(getValue(
+                                                record,
+                                                "images",
+                                                "imageUrls",
+                                                "image_urls")));
+
+                return request;
+        }
+
+        // ============================================================
+        // CSV VALUE HELPERS
+        // ============================================================
+
+        private String getValue(
+                        CSVRecord record,
+                        String... names) {
+
+                if (record == null || names == null) {
+                        return null;
+                }
+
+                for (String name : names) {
+
+                        if (name == null) {
+                                continue;
+                        }
+
+                        try {
+
+                                if (record.isMapped(name)) {
+
+                                        String value = record.get(name);
+
+                                        if (hasText(value)) {
+                                                return value.trim();
+                                        }
+                                }
+
+                        } catch (IllegalArgumentException ignored) {
+                                // Column not present.
+                        }
+                }
+
+                return null;
+        }
+
+        private Long parseLong(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                try {
+                        return Long.parseLong(value.trim());
+                } catch (NumberFormatException exception) {
+                        return null;
+                }
+        }
+
+        private Integer parseInteger(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                try {
+                        return Integer.parseInt(value.trim());
+                } catch (NumberFormatException exception) {
+                        return null;
+                }
+        }
+
+        private BigDecimal parseBigDecimal(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                try {
+                        return new BigDecimal(value.trim());
+                } catch (NumberFormatException exception) {
+                        return null;
+                }
+        }
+
+        private Boolean parseBoolean(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                String normalized = value.trim().toLowerCase(Locale.ENGLISH);
+
+                if (normalized.equals("true") ||
+                                normalized.equals("yes") ||
+                                normalized.equals("1")) {
+                        return Boolean.TRUE;
+                }
+
+                if (normalized.equals("false") ||
+                                normalized.equals("no") ||
+                                normalized.equals("0")) {
+                        return Boolean.FALSE;
+                }
+
+                return null;
+        }
+
+        private LocalTime parseTime(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                String text = value.trim();
+
+                try {
+                        return LocalTime.parse(text, CSV_TIME_FORMATTER);
+                } catch (DateTimeParseException ignored) {
+                        try {
+                                return LocalTime.parse(text);
+                        } catch (DateTimeParseException exception) {
+                                return null;
+                        }
+                }
+        }
+
+        private List<Long> parseLongList(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                List<Long> ids = new ArrayList<>();
+
+                for (String item : value.split("[,;]")) {
+
+                        Long id = parseLong(item);
+
+                        if (id != null) {
+                                ids.add(id);
+                        }
+                }
+
+                return ids;
+        }
+
+        private List<String> parseStringList(String value) {
+
+                if (!hasText(value)) {
+                        return null;
+                }
+
+                List<String> values = new ArrayList<>();
+
+                for (String item : value.split("[,;]")) {
+
+                        if (hasText(item)) {
+                                values.add(item.trim());
+                        }
+                }
+
+                return values;
+        }
+
+        private String normalizeName(String name) {
+
+                return name == null
+                                ? ""
+                                : name.trim().toLowerCase(Locale.ENGLISH);
+        }
+
+        // ============================================================
+        // HOTEL WEIGHT CALCULATION (100 POINTS)
+        // ============================================================
+        //
+        // Price : 30
+        // Rating : 25
+        // Total Rooms : 15
+        // Active : 10
+        // Check-in : 5
+        // Check-out : 5
+        // Contact : 3
+        // Website : 3
+        // Description : 4
+        //
+        // Total : 100
+        // ============================================================
+
+        private Integer calculateHotelWeight(Hotel hotel) {
+
+                if (hotel == null) {
+                        return 0;
+                }
+
+                BigDecimal weight = BigDecimal.ZERO;
+
+                weight = weight.add(
+                                calculatePriceScore(hotel.getPricePerNight()));
+
+                weight = weight.add(
+                                calculateRatingScore(hotel));
+
+                weight = weight.add(
+                                calculateRoomsScore(hotel.getTotalRooms()));
+
+                if (Boolean.TRUE.equals(hotel.getActive())) {
+                        weight = weight.add(BigDecimal.valueOf(10));
+                }
+
+                weight = weight.add(
+                                calculateCheckInScore(hotel.getCheckInTime()));
+
+                weight = weight.add(
+                                calculateCheckOutScore(hotel.getCheckOutTime()));
+
+                if (hasText(hotel.getContactNumber())) {
+                        weight = weight.add(BigDecimal.valueOf(3));
+                }
+
+                if (hasText(hotel.getWebsiteUrl())) {
+                        weight = weight.add(BigDecimal.valueOf(3));
+                }
+
+                if (hasText(hotel.getDescription())) {
+                        weight = weight.add(BigDecimal.valueOf(4));
+                }
+
+                return weight
+                                .min(BigDecimal.valueOf(100))
+                                .setScale(0, RoundingMode.HALF_UP)
+                                .intValue();
+        }
+
+        private BigDecimal calculatePriceScore(BigDecimal pricePerNight) {
+
+                if (pricePerNight == null ||
+                                pricePerNight.signum() <= 0) {
+                        return BigDecimal.ZERO;
+                }
+
+                if (pricePerNight.compareTo(BigDecimal.valueOf(1_000)) <= 0) {
+                        return BigDecimal.valueOf(30);
+                }
+
+                if (pricePerNight.compareTo(BigDecimal.valueOf(2_000)) <= 0) {
+                        return BigDecimal.valueOf(25);
+                }
+
+                if (pricePerNight.compareTo(BigDecimal.valueOf(5_000)) <= 0) {
+                        return BigDecimal.valueOf(20);
+                }
+
+                if (pricePerNight.compareTo(BigDecimal.valueOf(10_000)) <= 0) {
+                        return BigDecimal.valueOf(12);
+                }
+
+                if (pricePerNight.compareTo(BigDecimal.valueOf(20_000)) <= 0) {
+                        return BigDecimal.valueOf(5);
+                }
+
+                return BigDecimal.ZERO;
+        }
+
+        private BigDecimal calculateRatingScore(Hotel hotel) {
+
+                BigDecimal rating = hotel.getAverageRating();
+
+                if (rating == null || rating.signum() <= 0) {
+
+                        Integer stars = hotel.getStarRating();
+
+                        rating = stars != null
+                                        ? BigDecimal.valueOf(stars)
+                                        : BigDecimal.ZERO;
+                }
+
+                if (rating.signum() <= 0) {
+                        return BigDecimal.ZERO;
+                }
+
+                if (rating.compareTo(BigDecimal.valueOf(5)) >= 0) {
+                        return BigDecimal.valueOf(25);
+                }
+
+                return rating.multiply(BigDecimal.valueOf(5))
+                                .setScale(2, RoundingMode.HALF_UP);
+        }
+
+        private BigDecimal calculateRoomsScore(Integer totalRooms) {
+
+                if (totalRooms == null || totalRooms <= 0) {
+                        return BigDecimal.ZERO;
+                }
+
+                if (totalRooms <= 10) {
+                        return BigDecimal.valueOf(5);
+                }
+
+                if (totalRooms <= 50) {
+                        return BigDecimal.valueOf(8);
+                }
+
+                if (totalRooms <= 100) {
+                        return BigDecimal.valueOf(12);
+                }
+
+                return BigDecimal.valueOf(15);
+        }
+
+        private BigDecimal calculateCheckInScore(LocalTime checkInTime) {
+
+                if (checkInTime == null) {
+                        return BigDecimal.ZERO;
+                }
+
+                if (!checkInTime.isAfter(LocalTime.of(12, 0))) {
+                        return BigDecimal.valueOf(5);
+                }
+
+                if (!checkInTime.isAfter(LocalTime.of(14, 0))) {
+                        return BigDecimal.valueOf(4);
+                }
+
+                if (!checkInTime.isAfter(LocalTime.of(15, 0))) {
+                        return BigDecimal.valueOf(3);
+                }
+
+                if (!checkInTime.isAfter(LocalTime.of(16, 0))) {
+                        return BigDecimal.valueOf(2);
+                }
+
+                return BigDecimal.ONE;
+        }
+
+        private BigDecimal calculateCheckOutScore(LocalTime checkOutTime) {
+
+                if (checkOutTime == null) {
+                        return BigDecimal.ZERO;
+                }
+
+                if (!checkOutTime.isBefore(LocalTime.of(12, 0))) {
+                        return BigDecimal.valueOf(5);
+                }
+
+                if (!checkOutTime.isBefore(LocalTime.of(11, 0))) {
+                        return BigDecimal.valueOf(4);
+                }
+
+                if (!checkOutTime.isBefore(LocalTime.of(10, 0))) {
+                        return BigDecimal.valueOf(3);
+                }
+
+                if (!checkOutTime.isBefore(LocalTime.of(9, 0))) {
+                        return BigDecimal.valueOf(2);
+                }
+
+                return BigDecimal.ONE;
+        }
+
+        // ============================================================
+        // COMMON
+        // ============================================================
+
+        private boolean hasText(String value) {
+                return value != null && !value.trim().isEmpty();
         }
 }

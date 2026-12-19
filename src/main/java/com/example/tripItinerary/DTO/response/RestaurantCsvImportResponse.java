@@ -28,4 +28,25 @@ public class RestaurantCsvImportResponse {
 
     @Builder.Default
     private List<String> errors = new ArrayList<>();
+    
+    private List<FailedRow> failedRows;
+
+
+    @Getter
+    @Setter
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class FailedRow {
+
+        private long rowNumber;
+
+        private String locationId;
+
+        private String restaurantName;
+
+        private String rawData;
+
+        private String reason;
+    }
 }
